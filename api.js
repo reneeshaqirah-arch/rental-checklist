@@ -7,7 +7,11 @@
 
   // ---------- Live: Supabase ----------
   function liveApi() {
-    const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_KEY);
+    // Simple in-page lock instead of the browser-wide one: a stuck tab could otherwise
+    // hold the shared lock and make every other tab of the app hang on "loading".
+    const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_KEY, {
+      auth: { lock: (_name, _timeout, fn) => fn() },
+    });
     return {
       demo: false,
       async session() { return check(await sb.auth.getSession()).session; },

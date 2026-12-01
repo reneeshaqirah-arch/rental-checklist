@@ -188,7 +188,7 @@
         if (!t) throw new Error("invalid link");
         const p = db.properties.find(x => x.id === t.property_id);
         return {
-          tenant: { name: t.full_name, unit: t.unit_label, language: t.language, rent_amount: t.rent_amount, contract_day: t.contract_day, grace_days: t.grace_days },
+          tenant: { name: t.full_name, unit: t.unit_label, language: t.language, rent_amount: t.rent_amount, contract_day: t.contract_day, grace_days: t.grace_days, contract_start: t.contract_start, contract_end: t.contract_end },
           property: { name: p.name, address: p.address }, landlord: { name: db.profile.display_name, phone: db.profile.phone },
           bills: db.bills.filter(b => b.tenant_id === t.id).sort((a, b) => b.period_month.localeCompare(a.period_month))
             .map(b => ({ id: b.id, kind: b.kind, period_month: b.period_month, amount: b.amount, due_date: b.due_date, state: b.state, has_receipt: !!b.receipt_path, has_bill: !!b.bill_path, amount_set_by_landlord: !!b.amount_set_by_landlord, landlord_note: b.landlord_note, colour: colour(b, t.grace_days) })),

@@ -60,11 +60,34 @@
       </form></details>`;
   }
 
-  function history(list) {
-    if (!list.length) return "";
-    return `<div class="card"><h2>${t("tHistory")}</h2><table>
-      ${list.map(b => `<tr><td>${esc(RC.monthName(b.period_month))}</td><td>${t(b.kind)}</td><td>${RC.rm(b.amount)}</td>
-        <td><span class="badge ${b.colour}">${esc(RC.statusLabel(b))}</span></td></tr>`).join("")}</table></div>`;
+  // Month-by-month history for the whole tenancy, newest month first
+  function history() {
+    const tn = data.tenant;
+    const byMonth = {};
+    for (const b of data.bills) (byMonth[b.period_month.slice(0, 7)] ||= {})[b.kind] = b;
+    const billMonths = Object.keys(byMonth).sort();
+    let first = (tn.contract_start || billMonths[0] || thisMonth).slice(0, 7);
+    if (billMonths[0] && billMonths[0] < first) first = billMonths[0];
+    let last = thisMonth;
+    if (tn.contract_end && tn.contract_end.slice(0, 7) < last) last = tn.contract_end.slice(0, 7);
+    if (billMonths.length && billMonths[billMonths.length - 1] > last) last = billMonths[billMonths.length - 1];
+    const months = [];
+    let [y, m] = first.split("-").map(Number);
+    while (months.length < 240) {
+      const ym = `${y}-${String(m).padStart(2, "0")}`; if (ym > last) break;
+      months.push(ym); if (++m > 12) { m = 1; y++; }
+    }
+    months.reverse();
+    const cell = b => b
+      ? `<span class="badge ${b.colour}">${esc(RC.statusLabel(b))}</span><div class="small muted">${RC.rm(b.amount)}</div>`
+      : `<span class="muted">–</span>`;
+    const paid = months.filter(ym => byMonth[ym] && byMonth[ym].rent && byMonth[ym].rent.state === "approved").length;
+    return `<div class="card"><h2>${t("tHistory")}</h2>
+      <p class="small muted" style="margin:0 0 8px">${esc(t("tHistorySummary", { start: RC.date(tn.contract_start), paid, total: months.length }))}</p>
+      <div style="overflow-x:auto"><table class="small">
+      <tr><th>${t("month")}</th><th>${t("rent")}</th><th>${t("water")}</th><th>${t("electricity")}</th></tr>
+      ${months.map(ym => { const r = byMonth[ym] || {}; return `<tr><td><b>${esc(RC.monthName(ym))}</b></td><td>${cell(r.rent)}</td><td>${cell(r.water)}</td><td>${cell(r.electricity)}</td></tr>`; }).join("")}
+      </table></div></div>`;
   }
 
   function render() {
@@ -74,7 +97,6 @@
     const unit = [tn.unit, data.property && data.property.name].filter(Boolean).join(", ");
     const ll = data.landlord || {};
     const open = data.bills.filter(b => b.state !== "approved").sort((a, b) => a.period_month.localeCompare(b.period_month) || a.kind.localeCompare(b.kind));
-    const done = data.bills.filter(b => b.state === "approved");
     main.innerHTML = `
       ${api.demo ? `<div class="notice" style="margin-top:16px">${t("demo")}</div>` : ""}
       <div style="margin:16px 0">
@@ -85,7 +107,7 @@
       <h2>${t("tToPay")}</h2>
       ${open.length ? open.map(billCard).join("") : `<div class="card chip green">${t("tAllPaid")}</div>`}
       ${ownBillForm()}
-      ${history(done)}`;
+      ${history()}`;
   }
 
   dlg.addEventListener("click", e => { if (e.target === dlg || e.target.dataset.close !== undefined) dlg.close(); });

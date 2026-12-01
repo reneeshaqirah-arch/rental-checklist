@@ -4,6 +4,7 @@
   const live = !!cfg.SUPABASE_URL;
 
   function check({ data, error }) { if (error) throw error; return data; }
+  const FILE_EXT = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic", "application/pdf": "pdf" };
 
   // ---------- Live: Supabase ----------
   function liveApi() {
@@ -46,6 +47,42 @@
       async pending() { return check(await sb.from("bill_status").select("*").eq("state", "submitted").order("submitted_at")); },
       async reviewBill(id, approve, note) { check(await sb.rpc("review_bill", { p_bill_id: id, p_approve: approve, p_note: note || null })); },
       async receiptUrl(path) { return check(await sb.storage.from("receipts").createSignedUrl(path, 600)).signedUrl; },
+      // Landlord adds or updates a water/electricity bill, with an optional bill photo
+      async saveBill(b, file) {
+        const row = { tenant_id: b.tenant_id, kind: b.kind, period_month: b.period_month, amount: b.amount,
+                      due_date: b.due_date, amount_set_by_landlord: true };
+        if (file && file.size) {
+          const ext = (FILE_EXT[file.type] || (file.name.split(".").pop() || "jpg")).toLowerCase();
+          const path = `${b.tenant_id}/bill-${b.period_month.slice(0, 7)}-${b.kind}-${crypto.randomUUID()}.${ext}`;
+          check(await sb.storage.from("receipts").upload(path, file, { contentType: file.type || "image/jpeg" }));
+          row.bill_path = path;
+        }
+        return check(await sb.from("bills").upsert(row, { onConflict: "tenant_id,kind,period_month" }).select().single());
+      },
+      async deleteBill(id) { check(await sb.from("bills").delete().eq("id", id)); },
+      // Tenant documents (contract etc.), landlord only
+      async docs(tenantId) { return check(await sb.from("tenant_documents").select("*").eq("tenant_id", tenantId).order("created_at", { ascending: false })); },
+      async uploadDoc(tenantId, file) {
+        const ext = (file.name.split(".").pop() || "pdf").toLowerCase().replace(/[^a-z0-9]/g, "") || "pdf";
+        const path = `${tenantId}/doc-${crypto.randomUUID()}.${ext}`;
+        check(await sb.storage.from("receipts").upload(path, file, { contentType: file.type || "application/octet-stream" }));
+        try { return check(await sb.from("tenant_documents").insert({ tenant_id: tenantId, name: file.name, path }).select().single()); }
+        catch (e) { await sb.storage.from("receipts").remove([path]); throw e; }
+      },
+      async deleteDoc(doc) {
+        check(await sb.from("tenant_documents").delete().eq("id", doc.id));
+        await sb.storage.from("receipts").remove([doc.path]);
+      },
+      // Tenant views the landlord's bill photo (signed link from the tenant-file function)
+      async tenantBillUrl(token, billId) {
+        const res = await fetch(cfg.SUPABASE_URL + "/functions/v1/tenant-file", {
+          method: "POST", headers: { apikey: cfg.SUPABASE_KEY, "Content-Type": "application/json" },
+          body: JSON.stringify({ token, bill_id: billId }),
+        });
+        let body = {}; try { body = await res.json(); } catch {}
+        if (!res.ok || !body.url) throw new Error(body.error || "not_found");
+        return body.url;
+      },
       async resetLink(id) { return check(await sb.rpc("reset_tenant_link", { p_tenant_id: id })); },
       async markLinkSent(id) { check(await sb.from("tenants").update({ link_sent_at: new Date().toISOString() }).eq("id", id)); },
       async portal(token) { return check(await sb.rpc("tenant_portal", { p_token: token })); },
@@ -95,6 +132,7 @@
     }
     bill("t1", "rent", month, 1200, "submitted"); bill("t1", "water", month, 31.2, "submitted"); bill("t1", "electricity", month, 156.8, "approved");
     bill("t2", "rent", month, 950, "due");
+    bill("t2", "electricity", month, 132.6, "due", { amount_set_by_landlord: true, bill_path: "demo-bill", receipt_path: null, submitted_at: null });
     bill("t3", "rent", month, 1800, "due"); bill("t3", "electricity", month, 210, "rejected", { landlord_note: "Receipt is blurry, please upload again" });
 
     const view = b => {
@@ -131,6 +169,18 @@
       async pending() { return db.bills.filter(b => b.state === "submitted").map(view); },
       async reviewBill(id, approve, note) { const b = db.bills.find(x => x.id === id); b.state = approve ? "approved" : "rejected"; b.landlord_note = note || null; },
       async receiptUrl() { return sample; },
+      async saveBill(b, file) {
+        let x = db.bills.find(y => y.tenant_id === b.tenant_id && y.kind === b.kind && y.period_month === b.period_month);
+        if (!x) { x = { id: uid(), tenant_id: b.tenant_id, kind: b.kind, period_month: b.period_month, state: "due", receipt_path: null, landlord_note: null }; db.bills.push(x); }
+        Object.assign(x, { amount: b.amount, due_date: b.due_date, amount_set_by_landlord: true });
+        if (file && file.size) x.bill_path = "demo-bill";
+        return x;
+      },
+      async deleteBill(id) { db.bills = db.bills.filter(b => b.id !== id); },
+      async docs(tenantId) { return (db.docs || []).filter(d => d.tenant_id === tenantId); },
+      async uploadDoc(tenantId, file) { db.docs = db.docs || []; const d = { id: uid(), tenant_id: tenantId, name: file.name, path: "demo-doc", created_at: new Date().toISOString() }; db.docs.unshift(d); return d; },
+      async deleteDoc(doc) { db.docs = (db.docs || []).filter(d => d.id !== doc.id); },
+      async tenantBillUrl() { return sample; },
       async resetLink(id) { const t = db.tenants.find(x => x.id === id); t.access_token = uid().padEnd(36, "0").slice(0, 36); t.link_sent_at = null; return t.access_token; },
       async markLinkSent(id) { db.tenants.find(x => x.id === id).link_sent_at = new Date().toISOString(); },
       async portal(token) {
@@ -141,7 +191,7 @@
           tenant: { name: t.full_name, unit: t.unit_label, language: t.language, rent_amount: t.rent_amount, contract_day: t.contract_day, grace_days: t.grace_days },
           property: { name: p.name, address: p.address }, landlord: { name: db.profile.display_name, phone: db.profile.phone },
           bills: db.bills.filter(b => b.tenant_id === t.id).sort((a, b) => b.period_month.localeCompare(a.period_month))
-            .map(b => ({ id: b.id, kind: b.kind, period_month: b.period_month, amount: b.amount, due_date: b.due_date, state: b.state, has_receipt: !!b.receipt_path, landlord_note: b.landlord_note, colour: colour(b, t.grace_days) })),
+            .map(b => ({ id: b.id, kind: b.kind, period_month: b.period_month, amount: b.amount, due_date: b.due_date, state: b.state, has_receipt: !!b.receipt_path, has_bill: !!b.bill_path, amount_set_by_landlord: !!b.amount_set_by_landlord, landlord_note: b.landlord_note, colour: colour(b, t.grace_days) })),
         };
       },
       async submit(form) {
@@ -151,7 +201,7 @@
         const kind = form.get("kind"); const m = form.get("month") + "-01";
         let b = db.bills.find(x => x.tenant_id === t.id && x.kind === kind && x.period_month === m);
         if (b && b.state === "approved") throw new Error("already_approved");
-        const amount = kind === "rent" ? t.rent_amount : Number(form.get("amount"));
+        const amount = kind === "rent" ? t.rent_amount : (b && b.amount_set_by_landlord ? b.amount : Number(form.get("amount")));
         if (!b) { bill(t.id, kind, m, amount, "submitted"); } else Object.assign(b, { amount, state: "submitted", receipt_path: "demo", landlord_note: null });
         return { ok: true };
       },

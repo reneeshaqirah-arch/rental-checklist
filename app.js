@@ -109,14 +109,20 @@
     return `<nav class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${state.tab === k ? "on" : ""}">${esc(l)}</button>`).join("")}</nav>`;
   }
 
-  function chip(kind, b) {
+  function chip(kind, b, tn) {
     const c = b ? b.colour : "grey";
+    const util = kind !== "rent" && tn;
+    const canEdit = util && (!b || b.state !== "approved");
     return `<div class="chip ${c}">
       <div class="row spread"><span class="k">${t(kind)}</span><span class="badge ${c}">${esc(RC.statusLabel(b))}</span></div>
       <div>${b ? RC.rm(b.amount) : "&nbsp;"}</div>
       ${b ? `<div class="small muted">${t("due")} ${RC.date(b.due_date)} · ${t("graceUntil")} ${RC.date(b.grace_ends)}</div>` : ""}
       ${b && b.landlord_note ? `<div class="small">${esc(b.landlord_note)}</div>` : ""}
-      ${b && b.receipt_path ? `<button class="small" data-receipt="${b.id}">${t("viewReceipt")}</button>` : ""}
+      <div class="row" style="margin-top:6px">
+        ${b && b.bill_path ? `<button class="small" data-billphoto="${b.id}">${t("viewBill")}</button>` : ""}
+        ${b && b.receipt_path ? `<button class="small" data-receipt="${b.id}">${t("viewReceipt")}</button>` : ""}
+        ${canEdit ? `<button class="small" data-addbill="${tn.id}|${kind}">${t(b ? "editBill" : "addBill")}</button>` : ""}
+      </div>
     </div>`;
   }
 
@@ -147,7 +153,7 @@
         html += `<div class="card">
           <div class="row spread"><div><b>${esc(tn.full_name)}</b> <span class="muted">${esc(tn.unit_label || "")}</span></div>
             <span class="small muted">${t("rent")}: ${RC.rm(tn.rent_amount)}</span></div>
-          <div class="chips">${KINDS.map(k => chip(k, bs[k])).join("")}</div>
+          <div class="chips">${KINDS.map(k => chip(k, bs[k], tn)).join("")}</div>
           <div class="row">
             ${tn.phone ? `<a class="btn wa" target="_blank" rel="noopener" href="${esc(waUrl(tn.phone, reminderText(tn)))}">${t("waTenant")}</a>` : ""}
             ${tn.email ? `<a class="btn" href="${esc(mailUrl(tn))}">${t("emailTenant")}</a>` : ""}
@@ -168,6 +174,7 @@
       <div class="row spread"><div><b>${t(b.kind)}</b> · ${esc(RC.monthName(b.period_month))}</div><b>${RC.rm(b.amount)}</b></div>
       <div class="muted">${esc(b.tenant_name)} · ${esc(b.unit_label || "")} · ${esc(b.property_name)}</div>
       <div class="row" style="margin-top:10px">
+        ${b.bill_path ? `<button data-billphoto="${b.id}">${t("viewBill")}</button>` : ""}
         ${b.receipt_path ? `<button data-receipt="${b.id}">${t("viewReceipt")}</button>` : ""}
         <button class="ok" data-approve="${b.id}">${t("approve")}</button>
         <button class="danger" data-reject="${b.id}">${t("reject")}</button>
@@ -253,6 +260,74 @@
       });
   }
 
+  function dueFor(month, day) {
+    const [y, m] = month.split("-").map(Number); const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    return `${month.slice(0, 7)}-${String(Math.min(day, last)).padStart(2, "0")}`;
+  }
+
+  function billDialog(tn, kind) {
+    const months = [];
+    const [y, m] = RC.today().split("-").map(Number);
+    for (let i = -1; i < 4; i++) months.push(new Date(Date.UTC(y, m - 1 - i, 1)).toISOString().slice(0, 10));
+    if (!months.includes(state.month)) months.push(state.month);
+    const cur = state.bills.find(b => b.tenant_id === tn.id && b.kind === kind && b.period_month === state.month);
+    const month = state.month;
+    openDialog(`<form id="billForm" class="stack"><h3>${t(cur ? "editBill" : "addBill")}: ${t(kind)}</h3>
+      <p class="muted small" style="margin:0">${esc(tn.full_name)} · ${esc(unitText(tn))}</p>
+      <div class="grid">
+        <div><label>${t("tBillMonth")}</label><select name="period_month">${months.map(x => `<option value="${x}" ${x === month ? "selected" : ""}>${esc(RC.monthName(x))}</option>`).join("")}</select></div>
+        <div><label>${t("tBillAmount")}</label><input name="amount" type="number" inputmode="decimal" min="0" step="0.01" required value="${esc(cur ? cur.amount ?? "" : "")}"></div>
+        <div><label>${t("dueDate")}</label><input name="due_date" type="date" required value="${esc(cur ? cur.due_date : dueFor(month, tn.contract_day))}"></div>
+      </div>
+      <div><label>${t("billPhoto")}${cur && cur.bill_path ? " (" + t("billPhotoKeep") + ")" : ""}</label><input name="file" type="file" accept="image/*,application/pdf"></div>
+      <p class="small muted" style="margin:0">${t("billHint")}</p>
+      <div class="error small"></div>
+      <div class="row spread"><div class="row"><button class="primary" type="submit">${t("save")}</button><button type="button" data-close>${t("cancel")}</button></div>
+        ${cur && cur.state !== "approved" ? `<button type="button" class="danger" data-delbill="${cur.id}">${t("delete")}</button>` : ""}</div></form>`,
+      el => {
+        const f = el.querySelector("#billForm");
+        f.period_month.onchange = () => { f.due_date.value = dueFor(f.period_month.value, tn.contract_day); };
+        f.onsubmit = async e => {
+          e.preventDefault(); const fd = new FormData(f); const btn = f.querySelector("button[type=submit]");
+          const file = fd.get("file");
+          if (file && file.size > 5 * 1024 * 1024) { f.querySelector(".error").textContent = t("e_file_too_large"); return; }
+          btn.disabled = true;
+          const ok = await run(() => api.saveBill({ tenant_id: tn.id, kind, period_month: fd.get("period_month"),
+            amount: Number(fd.get("amount")), due_date: fd.get("due_date") }, file));
+          btn.disabled = false;
+          if (ok) { dlg.close(); RC.toast(t("saved")); state.month = fd.get("period_month"); refresh(); }
+        };
+      });
+  }
+
+  async function showBillPhoto(id) {
+    const b = state.bills.concat(state.pending).find(x => x.id === id); if (!b || !b.bill_path) return;
+    const url = await run(() => api.receiptUrl(b.bill_path)); if (!url) return;
+    const isPdf = /\.pdf$/i.test(b.bill_path);
+    openDialog(`<h3>${t(b.kind)} · ${esc(RC.monthName(b.period_month))} · ${RC.rm(b.amount)}</h3>
+      ${isPdf ? `<iframe src="${esc(url)}" style="height:60vh"></iframe>` : `<a href="${esc(url)}" target="_blank" rel="noopener"><img src="${esc(url)}" alt="${t("viewBill")}"></a>`}
+      <div class="row" style="margin-top:12px"><button data-close>${t("close")}</button></div>`);
+  }
+
+  let docCache = [];
+  async function loadDocs(tn) {
+    const box = $("#docList"); if (!box) return;
+    const docs = await run(() => api.docs(tn.id)); if (!docs) { box.textContent = ""; return; }
+    docCache = docs;
+    box.innerHTML = docs.length ? docs.map(d => `<div class="row spread"><span>${esc(d.name)} <span class="muted">· ${RC.date(d.created_at)}</span></span>
+      <span class="row"><button type="button" class="small" data-opendoc="${d.id}">${t("open")}</button><button type="button" class="small danger" data-deldoc="${d.id}">${t("delete")}</button></span></div>`).join("")
+      : t("noDocs");
+    const inp = $("#docFile");
+    inp.onchange = async () => {
+      const file = inp.files[0]; if (!file) return;
+      if (file.size > 5 * 1024 * 1024) { RC.toast(t("e_file_too_large")); inp.value = ""; return; }
+      inp.disabled = true;
+      const ok = await run(() => api.uploadDoc(tn.id, file));
+      inp.disabled = false; inp.value = "";
+      if (ok) { RC.toast(t("saved")); loadDocs(tn); }
+    };
+  }
+
   function tenantDialog(tn, propertyId) {
     const x = tn || { property_id: propertyId, language: "ms", contract_day: 1, grace_days: 7, active: true, contract_start: RC.today() };
     const opt = (v, l, cur) => `<option value="${v}" ${v === cur ? "selected" : ""}>${l}</option>`;
@@ -271,10 +346,13 @@
         <div><label>${t("tabProperties")}</label><select name="property_id">${state.properties.map(p => opt(p.id, esc(p.name), x.property_id)).join("")}</select></div>
         <div style="align-self:end"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="active" style="width:auto" ${x.active ? "checked" : ""}> ${t("active")}</label></div>
       </div>
-      ${tn ? `<div class="row"><button type="button" data-copylink="${tn.id}">${t("copyLink")}</button><button type="button" data-newlink="${tn.id}">${t("newLink")}</button></div>` : ""}
+      ${tn ? `<div class="row"><button type="button" data-copylink="${tn.id}">${t("copyLink")}</button><button type="button" data-newlink="${tn.id}">${t("newLink")}</button></div>
+      <div class="card" style="background:var(--bg);margin:0"><h3>${t("documents")}</h3><p class="small muted" style="margin:0 0 8px">${t("docsHint")}</p>
+        <div id="docList" class="stack small muted">…</div>
+        <label style="margin-top:10px">${t("uploadDoc")}</label><input type="file" id="docFile" accept="image/*,application/pdf"></div>` : ""}
       <div class="row spread"><div class="row"><button class="primary" type="submit">${t("save")}</button><button type="button" data-close>${t("cancel")}</button></div>
         ${tn ? `<button type="button" class="danger" data-deltenant="${tn.id}">${t("delete")}</button>` : ""}</div></form>`,
-      el => el.querySelector("#tnForm").onsubmit = async e => {
+      el => { if (tn) loadDocs(tn); el.querySelector("#tnForm").onsubmit = async e => {
         e.preventDefault(); const f = new FormData(e.target);
         const row = {
           id: tn && tn.id, property_id: f.get("property_id"), full_name: f.get("full_name").trim(), unit_label: f.get("unit_label").trim() || null,
@@ -285,16 +363,30 @@
         if (!row.id) delete row.id;
         const ok = await run(() => api.saveTenant(row));
         if (ok) { dlg.close(); RC.toast(t("saved")); refresh(); }
-      });
+      }; });
   }
 
   // ---------- events ----------
   document.addEventListener("click", async e => {
-    const el = e.target.closest("[data-tab],[data-receipt],[data-approve],[data-reject],[data-copylink],[data-sendlink],[data-newlink],[data-editprop],[data-delprop],[data-addtenant],[data-edittenant],[data-deltenant]");
+    const el = e.target.closest("[data-tab],[data-receipt],[data-approve],[data-reject],[data-copylink],[data-sendlink],[data-newlink],[data-editprop],[data-delprop],[data-addtenant],[data-edittenant],[data-deltenant],[data-addbill],[data-billphoto],[data-delbill],[data-opendoc],[data-deldoc]");
     if (!el) return;
     const d = el.dataset;
     if (d.tab) { state.tab = d.tab; render(); window.scrollTo(0, 0); }
     else if (d.receipt) showReceipt(d.receipt);
+    else if (d.billphoto) showBillPhoto(d.billphoto);
+    else if (d.opendoc) {
+      const doc = docCache.find(x => x.id === d.opendoc); if (!doc) return;
+      const w = window.open("", "_blank");
+      const url = await run(() => api.receiptUrl(doc.path));
+      if (url && w) w.location = url; else if (w) w.close();
+    }
+    else if (d.deldoc) {
+      const doc = docCache.find(x => x.id === d.deldoc); if (!doc || !confirm(t("deleteDocConfirm"))) return;
+      await run(() => api.deleteDoc(doc));
+      const tn = state.tenants.find(x => x.id === doc.tenant_id); if (tn) loadDocs(tn);
+    }
+    else if (d.addbill) { const [tid, kind] = d.addbill.split("|"); const tn = state.tenants.find(x => x.id === tid); if (tn) billDialog(tn, kind); }
+    else if (d.delbill) { if (confirm(t("deleteBillConfirm"))) { await run(() => api.deleteBill(d.delbill)); dlg.close(); refresh(); } }
     else if (d.approve) { el.disabled = true; await run(() => api.reviewBill(d.approve, true)); if (dlg.open) dlg.close(); refresh(); }
     else if (d.reject) rejectDialog(d.reject);
     else if (d.copylink) {

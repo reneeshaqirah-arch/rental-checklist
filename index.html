@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rental Checklist</title>
+  <meta name="theme-color" content="#0f6e5c">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f6e5c'/%3E%3Cpath d='M9 16l5 5 9-10' stroke='white' stroke-width='3.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <h1 id="appTitle">Rental Checklist</h1>
+      <div class="lang" id="langSwitch">
+        <button data-lang="en">EN</button><button data-lang="ms">BM</button>
+      </div>
+      <button id="signOutBtn" hidden></button>
+    </div>
+  </header>
+  <main class="wrap" id="main"></main>
+  <dialog id="dlg"><div class="card" id="dlgBody"></div></dialog>
+
+  <script src="config.js"></script>
+  <script>
+    if (window.RC_CONFIG.SUPABASE_URL)
+      document.write('<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"><\/script>');
+  </script>
+  <script src="i18n.js"></script>
+  <script src="api.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

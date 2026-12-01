@@ -1,0 +1,346 @@
+// Landlord dashboard
+(function () {
+  const api = window.RC_API;
+  const t = (k, v) => RC.t(k, v);
+  const esc = RC.esc;
+  const $ = s => document.querySelector(s);
+  const main = $("#main");
+  const dlg = $("#dlg");
+  const KINDS = ["rent", "water", "electricity"];
+
+  const state = {
+    session: null, profile: null, tab: "dashboard",
+    month: RC.today().slice(0, 7) + "-01",
+    properties: [], tenants: [], bills: [], pending: [],
+    authMode: "signin", authMsg: "",
+  };
+
+  // ---------- helpers ----------
+  function withLang(lang, fn) { const old = RC.lang; RC.lang = lang; try { return fn(); } finally { RC.lang = old; } }
+  function tenantLink(tn) { return new URL("tenant.html", location.href).href.split("?")[0] + "#t=" + tn.access_token; }
+  function billsFor(tn) { const m = {}; for (const b of state.bills) if (b.tenant_id === tn.id) m[b.kind] = b; return m; }
+  function propName(id) { return (state.properties.find(p => p.id === id) || {}).name || ""; }
+  function unitText(tn) { return [tn.unit_label, propName(tn.property_id)].filter(Boolean).join(", "); }
+
+  function reminderText(tn) {
+    return withLang(tn.language, () => {
+      const bs = billsFor(tn);
+      const open = KINDS.map(k => bs[k]).filter(b => b && b.colour !== "green");
+      const lines = [t("msgHello", { name: tn.full_name })];
+      if (open.length) {
+        lines.push(t("msgOutstanding", { unit: unitText(tn), month: RC.monthName(state.month) }));
+        for (const b of open) lines.push(`- ${t(b.kind)}: ${RC.rm(b.amount)} (${t("due")} ${RC.date(b.due_date)}) - ${RC.statusLabel(b)}${b.landlord_note ? " - " + b.landlord_note : ""}`);
+      } else {
+        lines.push(t("msgAllGood", { month: RC.monthName(state.month) }));
+      }
+      lines.push("", t("msgLinkLine", { link: tenantLink(tn) }), t("msgThanks"));
+      return lines.join("\n");
+    });
+  }
+  function linkText(tn) { return withLang(tn.language, () => t("msgLinkIntro", { name: tn.full_name, unit: unitText(tn) }) + "\n" + tenantLink(tn)); }
+  function waUrl(phone, text) { return "https://wa.me/" + RC.waPhone(phone) + "?text=" + encodeURIComponent(text); }
+  function mailUrl(tn) {
+    const subject = withLang(tn.language, () => t("msgSubject", { unit: unitText(tn) }));
+    return "mailto:" + encodeURIComponent(tn.email) + "?subject=" + encodeURIComponent(subject) + "&body=" + encodeURIComponent(reminderText(tn));
+  }
+
+  async function run(fn) {
+    try { return await fn(); }
+    catch (e) { console.error(e); RC.toast((e && e.message) ? t("error") + " (" + e.message + ")" : t("error")); }
+  }
+
+  async function load() {
+    const [props, tens, bills, pending] = await Promise.all([api.properties(), api.tenants(), api.bills(state.month), api.pending()]);
+    Object.assign(state, { properties: props, tenants: tens, bills, pending });
+  }
+
+  // ---------- header ----------
+  function renderHeader() {
+    $("#appTitle").textContent = t("app");
+    document.title = t("app");
+    document.querySelectorAll("#langSwitch button").forEach(b => b.classList.toggle("on", b.dataset.lang === RC.lang));
+    const so = $("#signOutBtn"); so.hidden = !state.session; so.textContent = t("signOut");
+  }
+  $("#langSwitch").addEventListener("click", async e => {
+    const l = e.target.dataset.lang; if (!l) return;
+    RC.setLang(l); render();
+    if (state.session && state.profile && state.profile.language !== l) {
+      run(async () => { state.profile = await api.saveProfile(state.profile.id, { language: l }); });
+    }
+  });
+  $("#signOutBtn").addEventListener("click", () => api.signOut());
+
+  // ---------- auth ----------
+  function renderAuth() {
+    const up = state.authMode === "signup";
+    main.innerHTML = `
+      <div class="center card stack">
+        <h2>${t(up ? "signUp" : "signIn")}</h2>
+        ${api.demo ? `<div class="notice">${t("demo")}</div>` : ""}
+        ${state.authMsg ? `<div class="notice">${esc(state.authMsg)}</div>` : ""}
+        <form id="authForm" class="stack">
+          ${up ? `<div><label>${t("yourName")}</label><input name="name" required autocomplete="name"></div>` : ""}
+          <div><label>${t("email")}</label><input name="email" type="email" required autocomplete="email"></div>
+          <div><label>${t("password")}</label><input name="password" type="password" required minlength="6" autocomplete="${up ? "new-password" : "current-password"}"></div>
+          <button class="primary" type="submit">${t(up ? "signUp" : "signIn")}</button>
+          <div class="error" id="authErr"></div>
+        </form>
+        <a href="#" id="authToggle">${t(up ? "haveAccount" : "noAccount")}</a>
+      </div>`;
+    $("#authToggle").onclick = e => { e.preventDefault(); state.authMode = up ? "signin" : "signup"; state.authMsg = ""; renderAuth(); };
+    $("#authForm").onsubmit = async e => {
+      e.preventDefault();
+      const f = new FormData(e.target); const btn = e.target.querySelector("button"); btn.disabled = true;
+      try {
+        if (up) {
+          const r = await api.signUp(f.get("email"), f.get("password"), f.get("name"));
+          if (!r.session) { state.authMode = "signin"; state.authMsg = t("checkEmail"); renderAuth(); }
+        } else {
+          await api.signIn(f.get("email"), f.get("password"));
+        }
+      } catch (err) { $("#authErr").textContent = err.message || t("error"); btn.disabled = false; }
+    };
+  }
+
+  // ---------- tabs ----------
+  function renderTabs() {
+    const n = state.pending.length;
+    const tabs = [["dashboard", t("tabDashboard")], ["review", t("tabReview") + (n ? ` (${n})` : "")], ["properties", t("tabProperties")], ["settings", t("tabSettings")]];
+    return `<nav class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${state.tab === k ? "on" : ""}">${esc(l)}</button>`).join("")}</nav>`;
+  }
+
+  function chip(kind, b) {
+    const c = b ? b.colour : "grey";
+    return `<div class="chip ${c}">
+      <div class="row spread"><span class="k">${t(kind)}</span><span class="badge ${c}">${esc(RC.statusLabel(b))}</span></div>
+      <div>${b ? RC.rm(b.amount) : "&nbsp;"}</div>
+      ${b ? `<div class="small muted">${t("due")} ${RC.date(b.due_date)} · ${t("graceUntil")} ${RC.date(b.grace_ends)}</div>` : ""}
+      ${b && b.landlord_note ? `<div class="small">${esc(b.landlord_note)}</div>` : ""}
+      ${b && b.receipt_path ? `<button class="small" data-receipt="${b.id}">${t("viewReceipt")}</button>` : ""}
+    </div>`;
+  }
+
+  function renderDashboard() {
+    let g = 0, a = 0, r = 0;
+    for (const b of state.bills) { if (b.colour === "green") g++; else if (b.colour === "amber") a++; else if (b.colour === "red") r++; }
+    const months = [];
+    const [y, m] = RC.today().split("-").map(Number);
+    for (let i = -1; i < 12; i++) { const d = new Date(Date.UTC(y, m - 1 - i, 1)); months.push(d.toISOString().slice(0, 10)); }
+    let html = `
+      <div class="row spread" style="margin-bottom:12px">
+        <div class="row"><label for="monthSel" style="margin:0">${t("month")}</label>
+          <select id="monthSel" style="width:auto">${months.map(x => `<option value="${x}" ${x === state.month ? "selected" : ""}>${esc(RC.monthName(x))}</option>`).join("")}</select>
+        </div>
+      </div>
+      <div class="summary">
+        <div class="tile green"><b>${g}</b>${t("sumGreen")}</div>
+        <div class="tile amber"><b>${a}</b>${t("sumAmber")}</div>
+        <div class="tile red"><b>${r}</b>${t("sumRed")}</div>
+      </div>`;
+    if (!state.properties.length) return html + `<div class="card">${t("noProperties")} <button class="primary" data-tab="properties">${t("addProperty")}</button></div>`;
+    for (const p of state.properties) {
+      const tens = state.tenants.filter(x => x.property_id === p.id && x.active);
+      html += `<h2 class="prop-title">${esc(p.name)}</h2>`;
+      if (!tens.length) { html += `<div class="card muted">${t("noTenants")}</div>`; continue; }
+      for (const tn of tens) {
+        const bs = billsFor(tn);
+        html += `<div class="card">
+          <div class="row spread"><div><b>${esc(tn.full_name)}</b> <span class="muted">${esc(tn.unit_label || "")}</span></div>
+            <span class="small muted">${t("rent")}: ${RC.rm(tn.rent_amount)}</span></div>
+          <div class="chips">${KINDS.map(k => chip(k, bs[k])).join("")}</div>
+          <div class="row">
+            ${tn.phone ? `<a class="btn wa" target="_blank" rel="noopener" href="${esc(waUrl(tn.phone, reminderText(tn)))}">${t("waTenant")}</a>` : ""}
+            ${tn.email ? `<a class="btn" href="${esc(mailUrl(tn))}">${t("emailTenant")}</a>` : ""}
+            ${tn.link_sent_at
+              ? `<span class="small muted">${t("linkSentOn")} ${RC.date(tn.link_sent_at)}</span>`
+              : (tn.phone ? `<a class="btn primary" target="_blank" rel="noopener" data-sendlink="${tn.id}" href="${esc(waUrl(tn.phone, linkText(tn)))}">${t("sendLink")}</a>` : "")}
+            <button data-copylink="${tn.id}">${t("copyLink")}</button>
+          </div>
+        </div>`;
+      }
+    }
+    return html;
+  }
+
+  function renderReview() {
+    if (!state.pending.length) return `<div class="card muted">${t("nothingToReview")}</div>`;
+    return state.pending.map(b => `<div class="card">
+      <div class="row spread"><div><b>${t(b.kind)}</b> · ${esc(RC.monthName(b.period_month))}</div><b>${RC.rm(b.amount)}</b></div>
+      <div class="muted">${esc(b.tenant_name)} · ${esc(b.unit_label || "")} · ${esc(b.property_name)}</div>
+      <div class="row" style="margin-top:10px">
+        ${b.receipt_path ? `<button data-receipt="${b.id}">${t("viewReceipt")}</button>` : ""}
+        <button class="ok" data-approve="${b.id}">${t("approve")}</button>
+        <button class="danger" data-reject="${b.id}">${t("reject")}</button>
+      </div></div>`).join("");
+  }
+
+  function renderProperties() {
+    let html = `<div class="card"><h2>${t("addProperty")}</h2>
+      <form id="propForm" class="grid">
+        <div><label>${t("propertyName")}</label><input name="name" required></div>
+        <div><label>${t("address")}</label><input name="address"></div>
+        <div style="align-self:end"><button class="primary" type="submit">${t("addProperty")}</button></div>
+      </form></div>`;
+    for (const p of state.properties) {
+      const tens = state.tenants.filter(x => x.property_id === p.id);
+      html += `<div class="card">
+        <div class="row spread"><div><h2 style="margin:0">${esc(p.name)}</h2><div class="small muted">${esc(p.address || "")}</div></div>
+          <div class="row"><button data-editprop="${p.id}">${t("edit")}</button><button class="danger" data-delprop="${p.id}">${t("delete")}</button></div></div>
+        ${tens.length ? `<table style="margin-top:10px"><tr><th>${t("tenantName")}</th><th>${t("unit")}</th><th>${t("rentAmount")}</th><th>${t("contractDay")}</th><th></th></tr>
+          ${tens.map(tn => `<tr${tn.active ? "" : ' class="muted"'}><td>${esc(tn.full_name)}</td><td>${esc(tn.unit_label || "")}</td><td>${RC.rm(tn.rent_amount)}</td><td>${tn.contract_day}</td>
+            <td><button data-edittenant="${tn.id}">${t("edit")}</button></td></tr>`).join("")}</table>`
+          : `<p class="muted">${t("noTenants")}</p>`}
+        <button class="primary" data-addtenant="${p.id}" style="margin-top:10px">${t("addTenant")}</button>
+      </div>`;
+    }
+    return html;
+  }
+
+  function renderSettings() {
+    const p = state.profile || {};
+    return `<div class="card"><form id="profForm" class="stack" style="max-width:420px">
+      <div><label>${t("displayName")}</label><input name="display_name" value="${esc(p.display_name || "")}"></div>
+      <div><label>${t("myPhone")}</label><input name="phone" type="tel" value="${esc(p.phone || "")}" placeholder="012-345 6789"></div>
+      <div><label>${t("email")}</label><input value="${esc(state.session.user.email || "")}" disabled></div>
+      <button class="primary" type="submit">${t("save")}</button></form></div>`;
+  }
+
+  function render() {
+    renderHeader();
+    if (!state.session) return renderAuth();
+    const body = { dashboard: renderDashboard, review: renderReview, properties: renderProperties, settings: renderSettings }[state.tab]();
+    main.innerHTML = (api.demo ? `<div class="notice" style="margin-top:16px">${t("demo")}</div>` : "") + renderTabs() + body;
+  }
+
+  async function refresh() { await run(load); render(); }
+
+  // ---------- dialogs ----------
+  function openDialog(html, onReady) { $("#dlgBody").innerHTML = html; dlg.showModal(); if (onReady) onReady($("#dlgBody")); }
+  dlg.addEventListener("click", e => { if (e.target === dlg || e.target.dataset.close !== undefined) dlg.close(); });
+
+  async function showReceipt(id) {
+    const b = state.bills.concat(state.pending).find(x => x.id === id); if (!b) return;
+    const url = await run(() => api.receiptUrl(b.receipt_path)); if (!url) return;
+    const isPdf = /\.pdf$/i.test(b.receipt_path);
+    openDialog(`<h3>${t(b.kind)} · ${esc(RC.monthName(b.period_month))} · ${RC.rm(b.amount)}</h3>
+      <p class="muted small">${esc(b.tenant_name)} · ${esc(b.unit_label || "")}</p>
+      ${isPdf ? `<iframe src="${esc(url)}" style="height:60vh"></iframe>` : `<a href="${esc(url)}" target="_blank" rel="noopener"><img src="${esc(url)}" alt="${t("viewReceipt")}"></a>`}
+      <div class="row" style="margin-top:12px">
+        ${b.state === "submitted" ? `<button class="ok" data-approve="${b.id}">${t("approve")}</button><button class="danger" data-reject="${b.id}">${t("reject")}</button>` : ""}
+        <button data-close>${t("close")}</button></div>`);
+  }
+
+  function rejectDialog(id) {
+    openDialog(`<form id="rejForm" class="stack"><h3>${t("reject")}</h3>
+      <div><label>${t("rejectReason")}</label><textarea name="note" rows="3" required></textarea></div>
+      <div class="row"><button class="danger" type="submit">${t("reject")}</button><button type="button" data-close>${t("cancel")}</button></div></form>`,
+      el => el.querySelector("#rejForm").onsubmit = async e => {
+        e.preventDefault();
+        await run(() => api.reviewBill(id, false, new FormData(e.target).get("note")));
+        dlg.close(); refresh();
+      });
+  }
+
+  function propertyDialog(p) {
+    openDialog(`<form id="epForm" class="stack"><h3>${t("edit")}</h3>
+      <div><label>${t("propertyName")}</label><input name="name" required value="${esc(p.name)}"></div>
+      <div><label>${t("address")}</label><input name="address" value="${esc(p.address || "")}"></div>
+      <div class="row"><button class="primary" type="submit">${t("save")}</button><button type="button" data-close>${t("cancel")}</button></div></form>`,
+      el => el.querySelector("#epForm").onsubmit = async e => {
+        e.preventDefault(); const f = new FormData(e.target);
+        await run(() => api.saveProperty({ id: p.id, name: f.get("name"), address: f.get("address") }));
+        dlg.close(); RC.toast(t("saved")); refresh();
+      });
+  }
+
+  function tenantDialog(tn, propertyId) {
+    const x = tn || { property_id: propertyId, language: "ms", contract_day: 1, grace_days: 7, active: true, contract_start: RC.today() };
+    const opt = (v, l, cur) => `<option value="${v}" ${v === cur ? "selected" : ""}>${l}</option>`;
+    openDialog(`<form id="tnForm" class="stack"><h3>${t(tn ? "editTenant" : "addTenant")}</h3>
+      <div class="grid">
+        <div><label>${t("tenantName")}</label><input name="full_name" required value="${esc(x.full_name || "")}"></div>
+        <div><label>${t("unit")}</label><input name="unit_label" value="${esc(x.unit_label || "")}"></div>
+        <div><label>${t("phone")}</label><input name="phone" type="tel" placeholder="012-345 6789" value="${esc(x.phone || "")}"></div>
+        <div><label>${t("email")}</label><input name="email" type="email" value="${esc(x.email || "")}"></div>
+        <div><label>${t("rentAmount")}</label><input name="rent_amount" type="number" min="0" step="0.01" required value="${esc(x.rent_amount ?? "")}"></div>
+        <div><label>${t("contractDay")}</label><input name="contract_day" type="number" min="1" max="31" required value="${esc(x.contract_day)}"></div>
+        <div><label>${t("graceDays")}</label><input name="grace_days" type="number" min="0" max="60" required value="${esc(x.grace_days)}"></div>
+        <div><label>${t("tenantLang")}</label><select name="language">${opt("ms", "Bahasa Malaysia", x.language)}${opt("en", "English", x.language)}</select></div>
+        <div><label>${t("contractStart")}</label><input name="contract_start" type="date" required value="${esc(x.contract_start || "")}"></div>
+        <div><label>${t("contractEnd")}</label><input name="contract_end" type="date" value="${esc(x.contract_end || "")}"></div>
+        <div><label>${t("tabProperties")}</label><select name="property_id">${state.properties.map(p => opt(p.id, esc(p.name), x.property_id)).join("")}</select></div>
+        <div style="align-self:end"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="active" style="width:auto" ${x.active ? "checked" : ""}> ${t("active")}</label></div>
+      </div>
+      ${tn ? `<div class="row"><button type="button" data-copylink="${tn.id}">${t("copyLink")}</button><button type="button" data-newlink="${tn.id}">${t("newLink")}</button></div>` : ""}
+      <div class="row spread"><div class="row"><button class="primary" type="submit">${t("save")}</button><button type="button" data-close>${t("cancel")}</button></div>
+        ${tn ? `<button type="button" class="danger" data-deltenant="${tn.id}">${t("delete")}</button>` : ""}</div></form>`,
+      el => el.querySelector("#tnForm").onsubmit = async e => {
+        e.preventDefault(); const f = new FormData(e.target);
+        const row = {
+          id: tn && tn.id, property_id: f.get("property_id"), full_name: f.get("full_name").trim(), unit_label: f.get("unit_label").trim() || null,
+          phone: f.get("phone").trim() || null, email: f.get("email").trim() || null, language: f.get("language"),
+          rent_amount: Number(f.get("rent_amount")), contract_day: Number(f.get("contract_day")), grace_days: Number(f.get("grace_days")),
+          contract_start: f.get("contract_start"), contract_end: f.get("contract_end") || null, active: f.get("active") === "on",
+        };
+        if (!row.id) delete row.id;
+        const ok = await run(() => api.saveTenant(row));
+        if (ok) { dlg.close(); RC.toast(t("saved")); refresh(); }
+      });
+  }
+
+  // ---------- events ----------
+  document.addEventListener("click", async e => {
+    const el = e.target.closest("[data-tab],[data-receipt],[data-approve],[data-reject],[data-copylink],[data-sendlink],[data-newlink],[data-editprop],[data-delprop],[data-addtenant],[data-edittenant],[data-deltenant]");
+    if (!el) return;
+    const d = el.dataset;
+    if (d.tab) { state.tab = d.tab; render(); window.scrollTo(0, 0); }
+    else if (d.receipt) showReceipt(d.receipt);
+    else if (d.approve) { el.disabled = true; await run(() => api.reviewBill(d.approve, true)); if (dlg.open) dlg.close(); refresh(); }
+    else if (d.reject) rejectDialog(d.reject);
+    else if (d.copylink) {
+      const tn = state.tenants.find(x => x.id === d.copylink);
+      try { await navigator.clipboard.writeText(tenantLink(tn)); RC.toast(t("linkCopied")); } catch { window.prompt(t("copyLink"), tenantLink(tn)); }
+    }
+    else if (d.sendlink) { run(async () => { await api.markLinkSent(d.sendlink); refresh(); }); } // link opens WhatsApp normally
+    else if (d.newlink) {
+      if (!confirm(t("newLinkConfirm"))) return;
+      const tok = await run(() => api.resetLink(d.newlink));
+      if (tok) { dlg.close(); await refresh(); const tn = state.tenants.find(x => x.id === d.newlink); if (tn) tenantDialog(tn); RC.toast(t("saved")); }
+    }
+    else if (d.editprop) propertyDialog(state.properties.find(p => p.id === d.editprop));
+    else if (d.delprop) { if (confirm(t("deletePropConfirm"))) { await run(() => api.deleteProperty(d.delprop)); refresh(); } }
+    else if (d.addtenant) tenantDialog(null, d.addtenant);
+    else if (d.edittenant) tenantDialog(state.tenants.find(x => x.id === d.edittenant));
+    else if (d.deltenant) { if (confirm(t("deleteTenantConfirm"))) { await run(() => api.deleteTenant(d.deltenant)); dlg.close(); refresh(); } }
+  });
+
+  document.addEventListener("change", e => {
+    if (e.target.id === "monthSel") { state.month = e.target.value; refresh(); }
+  });
+
+  document.addEventListener("submit", async e => {
+    if (e.target.id === "propForm") {
+      e.preventDefault(); const f = new FormData(e.target);
+      const ok = await run(() => api.saveProperty({ name: f.get("name").trim(), address: f.get("address").trim() }));
+      if (ok) { RC.toast(t("saved")); refresh(); }
+    } else if (e.target.id === "profForm") {
+      e.preventDefault(); const f = new FormData(e.target);
+      const p = await run(() => api.saveProfile(state.profile.id, { display_name: f.get("display_name").trim(), phone: f.get("phone").trim() || null }));
+      if (p) { state.profile = p; RC.toast(t("saved")); }
+    }
+  });
+
+  // ---------- start ----------
+  async function onSession(s) {
+    const was = state.session && state.session.user.id;
+    state.session = s;
+    if (!s) { state.profile = null; render(); return; }
+    if (was === s.user.id && state.profile) return;
+    state.profile = await run(() => api.profile());
+    let chosen = ""; try { chosen = localStorage.getItem("rc_lang") || ""; } catch {}
+    if (state.profile && state.profile.language && !chosen) RC.setLang(state.profile.language);
+    await refresh();
+  }
+  api.onAuth(s => onSession(s));
+  run(async () => onSession(await api.session())).then(() => { if (!state.session) render(); });
+})();

@@ -320,8 +320,10 @@
 
   document.addEventListener("submit", async e => {
     if (e.target.id === "propForm") {
-      e.preventDefault(); const f = new FormData(e.target);
+      e.preventDefault(); const f = new FormData(e.target); const btn = e.target.querySelector("button[type=submit]");
+      btn.disabled = true;
       const ok = await run(() => api.saveProperty({ name: f.get("name").trim(), address: f.get("address").trim() }));
+      btn.disabled = false;
       if (ok) { RC.toast(t("saved")); refresh(); }
     } else if (e.target.id === "profForm") {
       e.preventDefault(); const f = new FormData(e.target);
@@ -336,7 +338,9 @@
     state.session = s;
     if (!s) { state.profile = null; render(); return; }
     if (was === s.user.id && state.profile) return;
-    state.profile = await run(() => api.profile());
+    if (state.loading) return;
+    state.loading = true;
+    try { state.profile = await run(() => api.profile()); } finally { state.loading = false; }
     let chosen = ""; try { chosen = localStorage.getItem("rc_lang") || ""; } catch {}
     if (state.profile && state.profile.language && !chosen) RC.setLang(state.profile.language);
     await refresh();

@@ -11,7 +11,9 @@
     return {
       demo: false,
       async session() { return check(await sb.auth.getSession()).session; },
-      onAuth(cb) { sb.auth.onAuthStateChange((_e, s) => cb(s)); },
+      // Never call Supabase inside this callback directly: supabase-js holds its auth lock
+      // while the callback runs, so awaiting another query there hangs every later request.
+      onAuth(cb) { sb.auth.onAuthStateChange((_e, s) => { setTimeout(() => cb(s), 0); }); },
       async signIn(email, password) { return check(await sb.auth.signInWithPassword({ email, password })); },
       async signUp(email, password, name) {
         return check(await sb.auth.signUp({

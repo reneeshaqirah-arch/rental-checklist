@@ -46,6 +46,7 @@ const RC_TEXT = {
     readNotSetUp: "Automatic bill reading isn't switched on yet. Please type the amount and date.", readOtherKind: "This looks like a {kind} bill.",
     msgLinkIntro: "Hi {name}, this is your personal link for {unit}. Use it to check your rent, water and electricity status and upload receipts:",
     msgSubject: "Rental reminder: {unit}",
+    dropHere: "Drag a file here, or tap to choose", dropDesk: "Drag a file here, or click to choose", takePhoto: "📷 Take photo", fileChosen: "Selected: {name}", dropOnlyOne: "Please add one file at a time.",
     lateTitle: "Late payments", lateHint: "Unpaid bills past their due date, from any month. Tap a button to remind the tenant.",
     noLate: "No late payments right now.", daysLate: "{n} days late", dayLate: "1 day late", lateTotal: "Total late",
     remindWa: "WhatsApp reminder", remindEmail: "Email reminder",
@@ -119,6 +120,7 @@ const RC_TEXT = {
     readNotSetUp: "Bacaan bil automatik belum diaktifkan. Sila taip jumlah dan tarikh.", readOtherKind: "Ini nampak seperti bil {kind}.",
     msgLinkIntro: "Salam {name}, ini pautan peribadi anda untuk {unit}. Gunakannya untuk menyemak status sewa, air dan elektrik serta muat naik resit:",
     msgSubject: "Peringatan sewa: {unit}",
+    dropHere: "Seret fail ke sini, atau tekan untuk pilih", dropDesk: "Seret fail ke sini, atau klik untuk pilih", takePhoto: "📷 Ambil gambar", fileChosen: "Dipilih: {name}", dropOnlyOne: "Sila tambah satu fail pada satu masa.",
     lateTitle: "Bayaran lewat", lateHint: "Bil belum dibayar yang melepasi tarikh akhir, dari mana-mana bulan. Tekan butang untuk mengingatkan penyewa.",
     noLate: "Tiada bayaran lewat buat masa ini.", daysLate: "Lewat {n} hari", dayLate: "Lewat 1 hari", lateTotal: "Jumlah lewat",
     remindWa: "Peringatan WhatsApp", remindEmail: "Peringatan e-mel",
@@ -194,3 +196,64 @@ const RC = {
   },
 };
 RC.setLang(RC.lang);
+
+// Every file field becomes a drop zone (drag a file onto it, or tap/click to choose),
+// plus a "Take photo" button on phones. The original <input type=file> stays the source of truth.
+(function () {
+  const touch = window.matchMedia && matchMedia("(pointer: coarse)").matches;
+  function setFile(inp, file) {
+    if (!file) return;
+    const dt = new DataTransfer(); dt.items.add(file); inp.files = dt.files;
+    inp.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  function refresh(zone) {
+    const inp = zone.querySelector("input.dz-input"); const txt = zone.querySelector(".dz-text");
+    const f = inp.files && inp.files[0];
+    const want = f ? RC.t("fileChosen", { name: f.name }) : RC.t(touch ? "dropHere" : "dropDesk");
+    if (txt.textContent !== want) txt.textContent = want;
+    zone.classList.toggle("has-file", !!f);
+    zone.classList.toggle("disabled", inp.disabled);
+  }
+  function enhance(inp) {
+    if (inp.dataset.dz || inp.dataset.nodz !== undefined) return;
+    inp.dataset.dz = "1";
+    const wrap = document.createElement("div"); wrap.className = "dz-wrap";
+    const zone = document.createElement("div"); zone.className = "dz";
+    zone.innerHTML = '<span class="dz-icon">⬆</span><span class="dz-text"></span>';
+    inp.parentNode.insertBefore(wrap, inp);
+    wrap.appendChild(zone); zone.appendChild(inp);
+    inp.classList.add("dz-input");
+    zone.addEventListener("dragover", e => { e.preventDefault(); zone.classList.add("over"); });
+    zone.addEventListener("dragleave", () => zone.classList.remove("over"));
+    zone.addEventListener("drop", e => {
+      e.preventDefault(); zone.classList.remove("over");
+      if (inp.disabled) return;
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (!files || !files.length) return;
+      if (files.length > 1) RC.toast(RC.t("dropOnlyOne"));
+      setFile(inp, files[0]);
+    });
+    inp.addEventListener("change", () => setTimeout(() => refresh(zone), 0));
+    if (touch && /image/.test(inp.accept || "image")) {
+      const cam = document.createElement("input");
+      cam.type = "file"; cam.accept = "image/*"; cam.setAttribute("capture", "environment"); cam.hidden = true; cam.dataset.nodz = "";
+      const btn = document.createElement("button"); btn.type = "button"; btn.className = "dz-cam"; btn.textContent = RC.t("takePhoto");
+      btn.onclick = () => { if (!inp.disabled) cam.click(); };
+      cam.onchange = () => { setFile(inp, cam.files[0]); cam.value = ""; };
+      wrap.appendChild(btn); wrap.appendChild(cam);
+    }
+    refresh(zone);
+  }
+  function scan(root) { (root.querySelectorAll ? root : document).querySelectorAll('input[type=file]').forEach(enhance); }
+  function start() {
+    scan(document);
+    new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) { if (n.matches('input[type=file]')) enhance(n); else scan(n); } })
+      .observe(document.body, { childList: true, subtree: true });
+    // keep labels right when code clears a field (e.g. after an upload)
+    setInterval(() => document.querySelectorAll(".dz").forEach(refresh), 700);
+    // stop the browser opening a file dropped next to (not on) a drop zone
+    window.addEventListener("dragover", e => e.preventDefault());
+    window.addEventListener("drop", e => { if (!e.target.closest || !e.target.closest(".dz")) e.preventDefault(); });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
+})();

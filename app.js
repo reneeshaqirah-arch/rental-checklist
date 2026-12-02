@@ -323,12 +323,13 @@
     const month = state.month;
     openDialog(`<form id="billForm" class="stack"><h3>${t(cur ? "editBill" : "addBill")}: ${t(kind)}</h3>
       <p class="muted small" style="margin:0">${esc(tn.full_name)} · ${esc(unitText(tn))}</p>
+      <div><label>${t("billPhoto")}${cur && cur.bill_path ? " (" + t("billPhotoKeep") + ")" : ""}</label><input name="file" type="file" accept="image/*,application/pdf"></div>
       <div class="grid">
         <div><label>${t("tBillMonth")}</label><select name="period_month">${months.map(x => `<option value="${x}" ${x === month ? "selected" : ""}>${esc(RC.monthName(x))}</option>`).join("")}</select></div>
         <div><label>${t("tBillAmount")}</label><input name="amount" type="number" inputmode="decimal" min="0" step="0.01" required value="${esc(cur ? cur.amount ?? "" : "")}"></div>
         <div><label>${t("dueDate")}</label><input name="due_date" type="date" required value="${esc(cur ? cur.due_date : dueFor(month, tn.contract_day))}"></div>
       </div>
-      <div><label>${t("billPhoto")}${cur && cur.bill_path ? " (" + t("billPhotoKeep") + ")" : ""}</label><input name="file" type="file" accept="image/*,application/pdf"></div>
+      <p class="small" id="readNote" style="margin:0;color:var(--brand)"></p>
       <p class="small muted" style="margin:0">${t("billHint")}</p>
       <div class="error small"></div>
       <div class="row spread"><div class="row"><button class="primary" type="submit">${t("save")}</button><button type="button" data-close>${t("cancel")}</button></div>
@@ -336,6 +337,27 @@
       el => {
         const f = el.querySelector("#billForm");
         f.period_month.onchange = () => { f.due_date.value = dueFor(f.period_month.value, tn.contract_day); };
+        // Read the bill automatically once a photo or PDF is attached
+        f.file.onchange = async () => {
+          const file = f.file.files[0]; const note = el.querySelector("#readNote"); const btn = f.querySelector("button[type=submit]");
+          if (!file || !api.readBill) return;
+          if (!/^(image\/(jpeg|png|webp|gif)|application\/pdf)$/.test(file.type)) { note.textContent = t("e_bad_file_type"); return; }
+          note.textContent = t("readingBill"); btn.disabled = true;
+          try {
+            const r = await api.readBill(file);
+            if (r.period_month) {
+              if (![...f.period_month.options].some(o => o.value === r.period_month)) f.period_month.add(new Option(RC.monthName(r.period_month), r.period_month));
+              f.period_month.value = r.period_month;
+            }
+            if (r.amount != null) f.amount.value = r.amount;
+            if (r.due_date) f.due_date.value = r.due_date;
+            else if (r.period_month) f.due_date.value = dueFor(r.period_month, tn.contract_day);
+            const wrongKind = r.kind && r.kind !== kind ? " " + t("readOtherKind", { kind: t(r.kind) }) : "";
+            note.textContent = (r.amount != null || r.due_date ? t("readDone") : t("readNothing")) + wrongKind;
+          } catch (err) {
+            note.textContent = err && err.message === "reader_not_set_up" ? t("readNotSetUp") : t("readNothing");
+          } finally { btn.disabled = false; }
+        };
         f.onsubmit = async e => {
           e.preventDefault(); const fd = new FormData(f); const btn = f.querySelector("button[type=submit]");
           const file = fd.get("file");

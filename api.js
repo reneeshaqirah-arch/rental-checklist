@@ -4,6 +4,18 @@
   const live = !!cfg.SUPABASE_URL;
 
   function check({ data, error }) { if (error) throw error; return data; }
+  // Bill file -> { media_type, data } for the bill reader. Photos are shrunk to max 1600px JPEG.
+  async function billPayload(file) {
+    const toB64 = blob => new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1]); r.onerror = bad; r.readAsDataURL(blob); });
+    if (file.type === "application/pdf") return { media_type: "application/pdf", data: await toB64(file) };
+    if (!/^image\/(jpeg|png|webp|gif)$/.test(file.type)) throw new Error("unsupported_type");
+    const img = await createImageBitmap(file);
+    const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+    const c = document.createElement("canvas"); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise(ok => c.toBlob(ok, "image/jpeg", 0.85));
+    return { media_type: "image/jpeg", data: await toB64(blob) };
+  }
   const FILE_EXT = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic", "application/pdf": "pdf" };
 
   // ---------- Live: Supabase ----------
@@ -72,6 +84,19 @@
       async deleteDoc(doc) {
         check(await sb.from("tenant_documents").delete().eq("id", doc.id));
         await sb.storage.from("receipts").remove([doc.path]);
+      },
+      // Read amount / due date / month from a bill photo or PDF (read-bill function, uses Claude)
+      async readBill(file) {
+        const payload = await billPayload(file);
+        const { data: { session } } = await sb.auth.getSession();
+        const res = await fetch(cfg.SUPABASE_URL + "/functions/v1/read-bill", {
+          method: "POST",
+          headers: { apikey: cfg.SUPABASE_KEY, Authorization: "Bearer " + (session ? session.access_token : ""), "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        let body = {}; try { body = await res.json(); } catch {}
+        if (!res.ok) throw new Error(body.error || "could_not_read");
+        return body;
       },
       // Tenant views the landlord's bill photo (signed link from the tenant-file function)
       async tenantBillUrl(token, billId) {
@@ -181,6 +206,10 @@
       async uploadDoc(tenantId, file) { db.docs = db.docs || []; const d = { id: uid(), tenant_id: tenantId, name: file.name, path: "demo-doc", created_at: new Date().toISOString() }; db.docs.unshift(d); return d; },
       async deleteDoc(doc) { db.docs = (db.docs || []).filter(d => d.id !== doc.id); },
       async tenantBillUrl() { return sample; },
+      async readBill(file) {
+        await billPayload(file); await new Promise(r => setTimeout(r, 600));
+        return { kind: null, amount: 87.45, due_date: new Date(Date.now() + 14 * 864e5).toISOString().slice(0, 10), period_month: new Date().toISOString().slice(0, 7) + "-01" };
+      },
       async resetLink(id) { const t = db.tenants.find(x => x.id === id); t.access_token = uid().padEnd(36, "0").slice(0, 36); t.link_sent_at = null; return t.access_token; },
       async markLinkSent(id) { db.tenants.find(x => x.id === id).link_sent_at = new Date().toISOString(); },
       async portal(token) {

@@ -109,3 +109,10 @@ th { font-size: 13px; color: var(--muted); font-weight: 600; }
   .summary .tile { padding: 8px; font-size: 12px; }
   .summary .tile b { font-size: 20px; }
 }
+
+/* Late payments panel */
+.late-card { border-left: 6px solid var(--red); }
+.late-card.ok { border-left-color: var(--green); }
+.late-tenant { border-top: 1px solid #eee; padding-top: 10px; margin-top: 10px; }
+.late-list { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 6px; }
+.late-list li { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }

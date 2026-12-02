@@ -37,6 +37,48 @@
       return lines.join("\n");
     });
   }
+  // ---------- late payments (all months) ----------
+  function daysLate(b) { return Math.round((Date.parse(RC.today()) - Date.parse(b.due_date)) / 86400000); }
+  function lateText(tn, items) {
+    return withLang(tn.language, () => {
+      const lines = [t("msgHello", { name: tn.full_name }), "", t("msgLateIntro", { unit: unitText(tn) })];
+      for (const b of items) {
+        const d = daysLate(b);
+        lines.push(`- ${t(b.kind)} (${RC.monthName(b.period_month)}): ${b.amount == null ? "-" : RC.rm(b.amount)}, ${t("due")} ${RC.date(b.due_date)} (${d === 1 ? t("dayLate") : t("daysLate", { n: d })})${b.landlord_note ? " - " + b.landlord_note : ""}`);
+      }
+      lines.push("", t("msgLatePay"), tenantLink(tn), "", t("msgThanks"));
+      return lines.join("\n");
+    });
+  }
+  function renderLate() {
+    const groups = [];
+    for (const b of state.late || []) {
+      const tn = state.tenants.find(x => x.id === b.tenant_id && x.active); if (!tn) continue;
+      let g = groups.find(x => x.tn === tn); if (!g) groups.push(g = { tn, items: [] });
+      g.items.push(b);
+    }
+    if (!groups.length) return `<div class="card late-card ok"><b>${t("lateTitle")}</b> <span class="muted">${t("noLate")}</span></div>`;
+    const n = groups.reduce((s, g) => s + g.items.length, 0);
+    let html = `<div class="card late-card"><div class="row spread"><h2 style="margin:0">⚠ ${t("lateTitle")} (${n})</h2></div>
+      <p class="small muted" style="margin:4px 0 10px">${t("lateHint")}</p>`;
+    for (const { tn, items } of groups) {
+      const total = items.reduce((s, b) => s + (Number(b.amount) || 0), 0);
+      const subject = withLang(tn.language, () => t("msgLateSubject", { unit: unitText(tn) }));
+      const text = lateText(tn, items);
+      html += `<div class="late-tenant">
+        <div class="row spread"><div><b>${esc(tn.full_name)}</b> <span class="muted">${esc(unitText(tn))}</span></div>
+          <span class="small"><b>${t("lateTotal")}: ${RC.rm(total)}</b></span></div>
+        <ul class="late-list">${items.map(b => { const d = daysLate(b); return `<li>
+          <span class="badge ${b.colour === "red" ? "red" : "amber"}">${esc(RC.statusLabel(b))}</span>
+          <span><b>${t(b.kind)}</b> · ${esc(RC.monthName(b.period_month))} · ${b.amount == null ? "-" : RC.rm(b.amount)}</span>
+          <span class="small muted">${t("due")} ${RC.date(b.due_date)} · ${d === 1 ? t("dayLate") : t("daysLate", { n: d })}</span></li>`; }).join("")}</ul>
+        <div class="row">
+          ${tn.phone ? `<a class="btn wa" target="_blank" rel="noopener" href="${esc(waUrl(tn.phone, text))}">${t("remindWa")}</a>` : ""}
+          ${tn.email ? `<a class="btn" target="_blank" rel="noopener" href="${esc(gmailUrl(tn.email, subject, text))}">${t("remindEmail")}</a>` : ""}
+        </div></div>`;
+    }
+    return html + `</div>`;
+  }
   function linkText(tn) { return withLang(tn.language, () => t("msgLinkIntro", { name: tn.full_name, unit: unitText(tn) }) + "\n" + tenantLink(tn)); }
   function waUrl(phone, text) { return "https://wa.me/" + RC.waPhone(phone) + "?text=" + encodeURIComponent(text); }
   function gmailUrl(to, subject, body) {
@@ -94,8 +136,8 @@
   }
 
   async function load() {
-    const [props, tens, bills, pending] = await Promise.all([api.properties(), api.tenants(), api.bills(state.month), api.pending()]);
-    Object.assign(state, { properties: props, tenants: tens, bills, pending });
+    const [props, tens, bills, pending, late] = await Promise.all([api.properties(), api.tenants(), api.bills(state.month), api.pending(), api.late()]);
+    Object.assign(state, { properties: props, tenants: tens, bills, pending, late });
   }
 
   // ---------- header ----------
@@ -176,7 +218,7 @@
     const months = [];
     const [y, m] = RC.today().split("-").map(Number);
     for (let i = -1; i < 12; i++) { const d = new Date(Date.UTC(y, m - 1 - i, 1)); months.push(d.toISOString().slice(0, 10)); }
-    let html = `
+    let html = (state.properties.length ? renderLate() : "") + `
       <div class="row spread" style="margin-bottom:12px">
         <div class="row"><label for="monthSel" style="margin:0">${t("month")}</label>
           <select id="monthSel" style="width:auto">${months.map(x => `<option value="${x}" ${x === state.month ? "selected" : ""}>${esc(RC.monthName(x))}</option>`).join("")}</select>

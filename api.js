@@ -57,6 +57,8 @@
       async deleteTenant(id) { check(await sb.from("tenants").delete().eq("id", id)); },
       async bills(month) { return check(await sb.from("bill_status").select("*").eq("period_month", month)); },
       async pending() { return check(await sb.from("bill_status").select("*").eq("state", "submitted").order("submitted_at")); },
+      // Unpaid bills past their due date, any month (in grace = amber, past grace = red)
+      async late() { return check(await sb.from("bill_status").select("*").in("state", ["due", "rejected"]).lt("due_date", RC.today()).order("due_date")); },
       async reviewBill(id, approve, note) { check(await sb.rpc("review_bill", { p_bill_id: id, p_approve: approve, p_note: note || null })); },
       async receiptUrl(path) { return check(await sb.storage.from("receipts").createSignedUrl(path, 600)).signedUrl; },
       // Landlord adds or updates a water/electricity bill, with an optional bill photo
@@ -153,7 +155,7 @@
       db.bills.push({ id: uid(), tenant_id: tid, kind, period_month: m, amount, due_date: dueFor(m, t.contract_day), state, receipt_path: state === "due" ? null : "demo", submitted_at: state === "due" ? null : new Date().toISOString(), landlord_note: null, ...extra });
     };
     for (const t of db.tenants) for (const m of [prevMonth, month]) {
-      if (m === prevMonth) { bill(t.id, "rent", m, t.rent_amount, "approved"); bill(t.id, "water", m, 28.4, "approved"); bill(t.id, "electricity", m, 142.1, "approved"); }
+      if (m === prevMonth) { bill(t.id, "rent", m, t.rent_amount, "approved"); bill(t.id, "water", m, 28.4, t.id === "t3" ? "due" : "approved"); bill(t.id, "electricity", m, 142.1, "approved"); }
     }
     bill("t1", "rent", month, 1200, "submitted"); bill("t1", "water", month, 31.2, "submitted"); bill("t1", "electricity", month, 156.8, "approved");
     bill("t2", "rent", month, 950, "due");
@@ -192,6 +194,7 @@
       async deleteTenant(id) { db.tenants = db.tenants.filter(t => t.id !== id); db.bills = db.bills.filter(b => b.tenant_id !== id); },
       async bills(m) { return db.bills.filter(b => b.period_month === m).map(view); },
       async pending() { return db.bills.filter(b => b.state === "submitted").map(view); },
+      async late() { return db.bills.filter(b => (b.state === "due" || b.state === "rejected") && b.due_date < today).sort((a, b) => a.due_date.localeCompare(b.due_date)).map(view); },
       async reviewBill(id, approve, note) { const b = db.bills.find(x => x.id === id); b.state = approve ? "approved" : "rejected"; b.landlord_note = note || null; },
       async receiptUrl() { return sample; },
       async saveBill(b, file) {

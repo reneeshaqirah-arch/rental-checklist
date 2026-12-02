@@ -8,6 +8,16 @@
   async function billPayload(file) {
     const toB64 = blob => new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1]); r.onerror = bad; r.readAsDataURL(blob); });
     if (file.type === "application/pdf") return { media_type: "application/pdf", data: await toB64(file) };
+    if (isDocx(file)) {
+      // Word file: send its text; if it has hardly any text (a scanned bill pasted in), send its biggest picture
+      const parts = await unzip(file, n => n === "word/document.xml" || /^word\/media\/.+\.(png|jpe?g|gif|webp)$/i.test(n));
+      const text = docxText(parts["word/document.xml"]);
+      if (text.replace(/\s/g, "").length >= 30) return { media_type: "text/plain", data: await toB64(new Blob([text.slice(0, 60000)])) };
+      const pics = Object.keys(parts).filter(n => n.startsWith("word/media/")).sort((a, b) => parts[b].byteLength - parts[a].byteLength);
+      if (!pics.length) throw new Error("unsupported_type");
+      const ext = pics[0].split(".").pop().toLowerCase();
+      file = new Blob([parts[pics[0]]], { type: "image/" + (ext === "jpg" ? "jpeg" : ext) });
+    }
     if (!/^image\/(jpeg|png|webp|gif)$/.test(file.type)) throw new Error("unsupported_type");
     const img = await createImageBitmap(file);
     const k = Math.min(1, 1600 / Math.max(img.width, img.height));
@@ -16,7 +26,37 @@
     const blob = await new Promise(ok => c.toBlob(ok, "image/jpeg", 0.85));
     return { media_type: "image/jpeg", data: await toB64(blob) };
   }
-  const FILE_EXT = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic", "application/pdf": "pdf" };
+  window.RC_isDocx = isDocx;
+  const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  function isDocx(file) { return file.type === DOCX || /\.docx$/i.test(file.name || ""); }
+  // Minimal .zip reader (a .docx is a zip): returns {name: Uint8Array} for the entries `want` accepts
+  async function unzip(blob, want) {
+    const buf = new Uint8Array(await blob.arrayBuffer()); const dv = new DataView(buf.buffer);
+    let eocd = -1;
+    for (let i = buf.length - 22; i >= Math.max(0, buf.length - 66000); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) throw new Error("unsupported_type");
+    const count = dv.getUint16(eocd + 10, true); let p = dv.getUint32(eocd + 16, true); const out = {};
+    for (let k = 0; k < count && dv.getUint32(p, true) === 0x02014b50; k++) {
+      const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+      const nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+      const name = new TextDecoder().decode(buf.subarray(p + 46, p + 46 + nlen));
+      p += 46 + nlen + xlen + clen;
+      if (!want(name)) continue;
+      const start = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true);
+      const raw = buf.subarray(start, start + csize);
+      if (method === 0) out[name] = raw;
+      else if (method === 8) out[name] = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+    }
+    return out;
+  }
+  function docxText(xmlBytes) {
+    if (!xmlBytes) return "";
+    const xml = new TextDecoder().decode(xmlBytes)
+      .replace(/<w:tab\/>/g, "\t").replace(/<w:br[^>]*\/>/g, "\n").replace(/<\/w:p>(\s*<\/w:tc>)/g, "$1").replace(/<\/w:tc>/g, " | ").replace(/<\/w:tr>/g, "\n").replace(/<\/w:p>/g, "\n");
+    const el = document.createElement("textarea"); el.innerHTML = xml.replace(/<[^>]+>/g, "");
+    return el.value.replace(/ \| *\n/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+  const FILE_EXT = { [DOCX]: "docx", "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic", "application/pdf": "pdf" };
 
   // ---------- Live: Supabase ----------
   function liveApi() {
@@ -68,7 +108,7 @@
         if (file && file.size) {
           const ext = (FILE_EXT[file.type] || (file.name.split(".").pop() || "jpg")).toLowerCase();
           const path = `${b.tenant_id}/bill-${b.period_month.slice(0, 7)}-${b.kind}-${crypto.randomUUID()}.${ext}`;
-          check(await sb.storage.from("receipts").upload(path, file, { contentType: file.type || "image/jpeg" }));
+          check(await sb.storage.from("receipts").upload(path, file, { contentType: isDocx(file) ? DOCX : (file.type || "image/jpeg") }));
           row.bill_path = path;
         }
         return check(await sb.from("bills").upsert(row, { onConflict: "tenant_id,kind,period_month" }).select().single());
@@ -88,8 +128,8 @@
         await sb.storage.from("receipts").remove([doc.path]);
       },
       // Read amount / due date / month from a bill photo or PDF (read-bill function, uses Claude)
-      async readBill(file) {
-        const payload = await billPayload(file);
+      async readBill(file, kind) {
+        const payload = { ...(await billPayload(file)), kind };
         const { data: { session } } = await sb.auth.getSession();
         const res = await fetch(cfg.SUPABASE_URL + "/functions/v1/read-bill", {
           method: "POST",

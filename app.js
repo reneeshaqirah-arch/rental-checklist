@@ -365,7 +365,7 @@
     const month = state.month;
     openDialog(`<form id="billForm" class="stack"><h3>${t(cur ? "editBill" : "addBill")}: ${t(kind)}</h3>
       <p class="muted small" style="margin:0">${esc(tn.full_name)} · ${esc(unitText(tn))}</p>
-      <div><label>${t("billPhoto")}${cur && cur.bill_path ? " (" + t("billPhotoKeep") + ")" : ""}</label><input name="file" type="file" accept="image/*,application/pdf"></div>
+      <div><label>${t("billPhoto")}${cur && cur.bill_path ? " (" + t("billPhotoKeep") + ")" : ""}</label><input name="file" type="file" accept="image/*,application/pdf,.docx"></div>
       <div class="grid">
         <div><label>${t("tBillMonth")}</label><select name="period_month">${months.map(x => `<option value="${x}" ${x === month ? "selected" : ""}>${esc(RC.monthName(x))}</option>`).join("")}</select></div>
         <div><label>${t("tBillAmount")}</label><input name="amount" type="number" inputmode="decimal" min="0" step="0.01" required value="${esc(cur ? cur.amount ?? "" : "")}"></div>
@@ -383,10 +383,10 @@
         f.file.onchange = async () => {
           const file = f.file.files[0]; const note = el.querySelector("#readNote"); const btn = f.querySelector("button[type=submit]");
           if (!file || !api.readBill) return;
-          if (!/^(image\/(jpeg|png|webp|gif)|application\/pdf)$/.test(file.type)) { note.textContent = t("e_bad_file_type"); return; }
+          if (!/^(image\/(jpeg|png|webp|gif)|application\/pdf)$/.test(file.type) && !window.RC_isDocx(file)) { note.textContent = t("e_bad_file_type"); return; }
           note.textContent = t("readingBill"); btn.disabled = true;
           try {
-            const r = await api.readBill(file);
+            const r = await api.readBill(file, kind);
             if (r.period_month) {
               if (![...f.period_month.options].some(o => o.value === r.period_month)) f.period_month.add(new Option(RC.monthName(r.period_month), r.period_month));
               f.period_month.value = r.period_month;
@@ -423,7 +423,7 @@
     const url = await run(() => api.receiptUrl(b.bill_path)); if (!url) return;
     const isPdf = /\.pdf$/i.test(b.bill_path);
     openDialog(`<h3>${t(b.kind)} · ${esc(RC.monthName(b.period_month))} · ${RC.rm(b.amount)}</h3>
-      ${isPdf ? `<iframe src="${esc(url)}" style="height:60vh"></iframe>` : `<a href="${esc(url)}" target="_blank" rel="noopener"><img src="${esc(url)}" alt="${t("viewBill")}"></a>`}
+      ${/\.docx$/i.test(b.bill_path) ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener">${t("openFile")}</a>` : isPdf ? `<iframe src="${esc(url)}" style="height:60vh"></iframe>` : `<a href="${esc(url)}" target="_blank" rel="noopener"><img src="${esc(url)}" alt="${t("viewBill")}"></a>`}
       <div class="row" style="margin-top:12px"><button data-close>${t("close")}</button></div>`);
   }
 

@@ -117,7 +117,7 @@
     try {
       const url = await api.tenantBillUrl(token, el.dataset.bill);
       $("#dlgBody").innerHTML = `<h3>${t("viewBill")}</h3>
-        <img src="${esc(url)}" alt="">
+        ${/\.docx(\?|$)/i.test(url.split("?")[0]) ? `<p class="muted">${t("wordFile")}</p>` : /\.pdf$/i.test(url.split("?")[0]) ? `<iframe src="${esc(url)}" style="height:60vh"></iframe>` : `<img src="${esc(url)}" alt="">`}
         <div class="row" style="margin-top:12px"><a class="btn" href="${esc(url)}" target="_blank" rel="noopener">${t("openFile")}</a><button data-close>${t("close")}</button></div>`;
       dlg.showModal();
     } catch (ex) { RC.toast(t("error")); }

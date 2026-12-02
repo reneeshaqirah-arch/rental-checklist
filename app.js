@@ -39,9 +39,53 @@
   }
   function linkText(tn) { return withLang(tn.language, () => t("msgLinkIntro", { name: tn.full_name, unit: unitText(tn) }) + "\n" + tenantLink(tn)); }
   function waUrl(phone, text) { return "https://wa.me/" + RC.waPhone(phone) + "?text=" + encodeURIComponent(text); }
-  function mailUrl(tn) {
+  function gmailUrl(to, subject, body) {
+    return "https://mail.google.com/mail/?view=cm&fs=1&to=" + encodeURIComponent(to || "") + "&su=" + encodeURIComponent(subject) + "&body=" + encodeURIComponent(body);
+  }
+  function mailUrl(tn, body) {
     const subject = withLang(tn.language, () => t("msgSubject", { unit: unitText(tn) }));
-    return "mailto:" + encodeURIComponent(tn.email) + "?subject=" + encodeURIComponent(subject) + "&body=" + encodeURIComponent(reminderText(tn));
+    return gmailUrl(tn.email, subject, body || reminderText(tn));
+  }
+  // Full status of one tenant for the selected month, as plain text and as an HTML table (for Gmail paste)
+  function statusCopy(tn) {
+    return withLang(tn.language, () => {
+      const bs = billsFor(tn);
+      const title = t("msgStatusTitle", { unit: unitText(tn), month: RC.monthName(state.month) });
+      const rows = KINDS.map(k => { const b = bs[k]; return [t(k), RC.statusLabel(b), b ? RC.rm(b.amount) : "-", b ? RC.date(b.due_date) : "-", b ? b.colour : "grey"]; });
+      const text = [t("msgHello", { name: tn.full_name }), "", title, ...rows.map(r => r[2] === "-" ? `- ${r[0]}: ${r[1]}` : `- ${r[0]}: ${r[1]}, ${r[2]} (${t("due")} ${r[3]})`), "", t("msgLinkLine", { link: tenantLink(tn) }), t("msgThanks")].join("\n");
+      const col = { green: "#1e7d45", amber: "#a86400", red: "#b3261e", grey: "#666" };
+      const td = 'style="border:1px solid #ddd;padding:6px 10px;text-align:left"';
+      const html = `<p>${esc(t("msgHello", { name: tn.full_name }))}</p><p><b>${esc(title)}</b></p>
+        <table style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:14px">
+        <tr>${[t("item"), t("status"), t("amount"), t("due")].map(h => `<th ${td}>${esc(h)}</th>`).join("")}</tr>
+        ${rows.map(r => `<tr><td ${td}>${esc(r[0])}</td><td ${td}><b style="color:${col[r[4]] || "#666"}">${esc(r[1])}</b></td><td ${td}>${esc(r[2])}</td><td ${td}>${esc(r[3])}</td></tr>`).join("")}
+        </table><p>${esc(t("msgLinkLine", { link: "" }))}<a href="${esc(tenantLink(tn))}">${esc(tenantLink(tn))}</a></p><p>${esc(t("msgThanks"))}</p>`;
+      return { text, html };
+    });
+  }
+  async function copyStatus(tn) {
+    const { text, html } = statusCopy(tn);
+    try {
+      if (window.ClipboardItem) await navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob([html], { type: "text/html" }), "text/plain": new Blob([text], { type: "text/plain" }) })]);
+      else await navigator.clipboard.writeText(text);
+      RC.toast(t("statusCopied"));
+    } catch { window.prompt(t("copyStatus"), text); }
+  }
+  function newBillText(tn, b) {
+    return withLang(tn.language, () => [t("msgHello", { name: tn.full_name }), "",
+      t("msgNewBill", { kind: t(b.kind).toLowerCase(), month: RC.monthName(b.period_month), amount: RC.rm(b.amount), due: RC.date(b.due_date) }),
+      t("msgNewBillLink", { link: tenantLink(tn) }), "", t("msgThanks")].join("\n"));
+  }
+  function notifyDialog(tn, b) {
+    const text = newBillText(tn, b);
+    const subject = withLang(tn.language, () => t("msgSubject", { unit: unitText(tn) }));
+    openDialog(`<h3>${t("notifyTitle")}</h3><p class="small muted">${t("notifyHint")}</p>
+      <pre class="small" style="white-space:pre-wrap;background:var(--bg);padding:10px;border-radius:8px">${esc(text)}</pre>
+      <div class="row">
+        ${tn.phone ? `<a class="btn wa" target="_blank" rel="noopener" data-close href="${esc(waUrl(tn.phone, text))}">${t("waTenant")}</a>` : ""}
+        ${tn.email ? `<a class="btn" target="_blank" rel="noopener" data-close href="${esc(gmailUrl(tn.email, subject, text))}">${t("emailTenant")}</a>` : ""}
+        <button type="button" data-close>${t("later")}</button>
+      </div>`);
   }
 
   async function run(fn) {
@@ -154,9 +198,14 @@
           <div class="row spread"><div><b>${esc(tn.full_name)}</b> <span class="muted">${esc(tn.unit_label || "")}</span></div>
             <span class="small muted">${t("rent")}: ${RC.rm(tn.rent_amount)}</span></div>
           <div class="chips">${KINDS.map(k => chip(k, bs[k], tn)).join("")}</div>
+          <div class="row" style="margin-bottom:8px">
+            <button class="primary" data-addbill="${tn.id}|water">${t("addWaterBill")}</button>
+            <button class="primary" data-addbill="${tn.id}|electricity">${t("addElecBill")}</button>
+          </div>
           <div class="row">
             ${tn.phone ? `<a class="btn wa" target="_blank" rel="noopener" href="${esc(waUrl(tn.phone, reminderText(tn)))}">${t("waTenant")}</a>` : ""}
-            ${tn.email ? `<a class="btn" href="${esc(mailUrl(tn))}">${t("emailTenant")}</a>` : ""}
+            ${tn.email ? `<a class="btn" target="_blank" rel="noopener" href="${esc(mailUrl(tn))}">${t("emailTenant")}</a>` : ""}
+            <button data-copystatus="${tn.id}">${t("copyStatus")}</button>
             ${tn.link_sent_at
               ? `<span class="small muted">${t("linkSentOn")} ${RC.date(tn.link_sent_at)}</span>`
               : (tn.phone ? `<a class="btn primary" target="_blank" rel="noopener" data-sendlink="${tn.id}" href="${esc(waUrl(tn.phone, linkText(tn)))}">${t("sendLink")}</a>` : "")}
@@ -295,7 +344,12 @@
           const ok = await run(() => api.saveBill({ tenant_id: tn.id, kind, period_month: fd.get("period_month"),
             amount: Number(fd.get("amount")), due_date: fd.get("due_date") }, file));
           btn.disabled = false;
-          if (ok) { dlg.close(); RC.toast(t("saved")); state.month = fd.get("period_month"); refresh(); }
+          if (ok) {
+            dlg.close(); RC.toast(t("saved")); state.month = fd.get("period_month"); await refresh();
+            const saved = state.bills.find(b => b.tenant_id === tn.id && b.kind === kind && b.period_month === state.month)
+              || { kind, period_month: fd.get("period_month"), amount: Number(fd.get("amount")), due_date: fd.get("due_date") };
+            if (tn.phone || tn.email) notifyDialog(tn, saved);
+          }
         };
       });
   }
@@ -368,12 +422,13 @@
 
   // ---------- events ----------
   document.addEventListener("click", async e => {
-    const el = e.target.closest("[data-tab],[data-receipt],[data-approve],[data-reject],[data-copylink],[data-sendlink],[data-newlink],[data-editprop],[data-delprop],[data-addtenant],[data-edittenant],[data-deltenant],[data-addbill],[data-billphoto],[data-delbill],[data-opendoc],[data-deldoc]");
+    const el = e.target.closest("[data-tab],[data-receipt],[data-approve],[data-reject],[data-copylink],[data-sendlink],[data-newlink],[data-editprop],[data-delprop],[data-addtenant],[data-edittenant],[data-deltenant],[data-addbill],[data-billphoto],[data-delbill],[data-opendoc],[data-deldoc],[data-copystatus]");
     if (!el) return;
     const d = el.dataset;
     if (d.tab) { state.tab = d.tab; render(); window.scrollTo(0, 0); }
     else if (d.receipt) showReceipt(d.receipt);
     else if (d.billphoto) showBillPhoto(d.billphoto);
+    else if (d.copystatus) { const tn = state.tenants.find(x => x.id === d.copystatus); if (tn) copyStatus(tn); }
     else if (d.opendoc) {
       const doc = docCache.find(x => x.id === d.opendoc); if (!doc) return;
       const w = window.open("", "_blank");
